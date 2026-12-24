@@ -1,0 +1,17 @@
+{
+  "name": "ai-test-maker",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AI Test Maker and Analyser for Class 12 PCMECS (CBSE/UBSE)",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "cmd /c \"cd server && npm run dev\"",
+    "dev:client": "cmd /c \"cd client && npm run dev\"",
+    "install:all": "cmd /c \"npm install && cd server && npm install && cd ..\\client && npm install\"",
+    "build": "cmd /c \"cd client && npm run build\"",
+    "start": "cmd /c \"cd server && npm start\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

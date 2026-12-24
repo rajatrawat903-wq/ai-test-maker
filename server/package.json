@@ -1,0 +1,19 @@
+{
+  "name": "ai-test-maker-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "ai-test-maker": "file:..",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mammoth": "^1.13.1",
+    "multer": "^2.0.1",
+    "pdf-parse": "^2.4.5"
+  }
+}

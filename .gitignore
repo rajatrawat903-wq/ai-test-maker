@@ -1,0 +1,11 @@
+node_modules/
+client/dist/
+.env
+server/data/*.db
+server/data/*.db-*
+uploads/
+*.log
+logs/
+tools/*.exe
+.DS_Store
+Thumbs.db

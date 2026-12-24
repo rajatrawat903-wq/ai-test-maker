@@ -1,0 +1,10 @@
+Class 12 Physics Notes - Electrostatic Potential and Capacitance (sample study material)
+
+Electric potential at a point is the work done per unit positive charge in bringing a charge from infinity to that point. V = kq/r in vacuum.
+Potential due to a point charge: V = (1/4pi epsilon0) * q/r.
+Electric field is the negative gradient of potential: E = -dV/dr. Equipotential surfaces are perpendicular to electric field lines.
+Capacitance of an isolated sphere: C = 4 pi epsilon0 R.
+Parallel plate capacitor: C = epsilon0 A / d. With a dielectric slab of dielectric constant K fully inserted: C = K epsilon0 A / d.
+Energy stored in a capacitor: U = (1/2) C V^2 = (1/2) QV = Q^2/(2C).
+Capacitors in series: 1/Ceq = 1/C1 + 1/C2. In parallel: Ceq = C1 + C2.
+Van de Graaff generator uses the principle that charge resides on the outer surface of a conductor and potential of a sphere depends on its radius.
