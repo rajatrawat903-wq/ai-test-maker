@@ -8,9 +8,20 @@ export const MARKS_GUIDE = {
   'Case-Based': 4, 'Numerical': 3, 'Code': 4,
 };
 
+/** Sum of a blueprint {type: count} using the board marks guide. */
+export function blueprintMarks(blueprint) {
+  if (!blueprint) return 0;
+  return Object.entries(blueprint).reduce((a, [t, n]) => a + (Number(n) || 0) * (MARKS_GUIDE[t] || 1), 0);
+}
+export function blueprintCount(blueprint) {
+  if (!blueprint) return 0;
+  return Object.values(blueprint).reduce((a, n) => a + (Number(n) || 0), 0);
+}
+
 /**
  * Build the strict-JSON generation prompt.
- * spec: { subject, board, chapters[], difficulty, count, types[], timeLimitMin }
+ * spec: { subject, board, chapters[], difficulty, count, types[], timeLimitMin,
+ *         totalMarks?, blueprint? }   // blueprint: exact {type: count} the user picked
  * ctx:  { materials:[{title,text}], hasImageMaterial, previousStems[], allowOutside, revisionMode }
  */
 export function buildGenerationPrompt(spec, ctx) {
@@ -47,8 +58,9 @@ TEST SPEC
 - Chapters/topics: ${spec.chapters?.length ? spec.chapters.join('; ') : 'the full Class 12 syllabus (weight high-frequency topics)'}
 ${spec.focusTopics?.length ? `- FOCUS especially on these weak topics (from the student's test history): ${spec.focusTopics.join('; ')}` : ''}
 - Difficulty: ${spec.difficulty}
-- Number of questions: exactly ${spec.count}${hasMaterial && !ctx.allowOutside ? ' (or fewer if material is insufficient — see rules)' : ''}
-- Types (use only these, spread across them): ${spec.types.join(', ')}
+${spec.blueprint && Object.keys(spec.blueprint).length ? `- BLUEPRINT (EXACT — follow counts precisely): ${Object.entries(spec.blueprint).map(([t, n]) => `${n}× ${t}`).join(', ')} = ${spec.count} questions totalling ${blueprintMarks(spec.blueprint)} marks. Use the standard marks per type below so the total matches exactly.` : `- Number of questions: exactly ${spec.count}${hasMaterial && !ctx.allowOutside ? ' (or fewer if material is insufficient — see rules)' : ''}
+- Types (use only these, spread across them): ${spec.types.join(', ')}`}
+${spec.totalMarks ? `- TOTAL MARKS TARGET: the sum of all question marks MUST equal exactly ${spec.totalMarks} marks. Choose per-question marks (within the guide below) so they add up to ${spec.totalMarks} — double-check your arithmetic before replying.` : ''}
 - Time limit: ${spec.timeLimitMin} minutes
 - Marks guide: MCQ=1, Assertion-Reason=1, Very Short=1, Short=2-3, Long=4-5, Case-Based=4, Numerical=3-5, Code=3-4. Follow the current board pattern.
 
@@ -180,6 +192,27 @@ export function validateGenerated(data, spec, ctx) {
   const materialLimited = ctx.materials?.length > 0 && !ctx.allowOutside;
   if (!materialLimited && qs.length !== spec.count) return `expected exactly ${spec.count} questions, got ${qs.length}`;
   if (materialLimited && qs.length > spec.count) return `material mode returned ${qs.length} > requested ${spec.count}`;
+
+  // Blueprint mode: exact per-type counts (material-insufficient handled by caller via count check above).
+  if (spec.blueprint && !materialLimited) {
+    const got = {};
+    for (const q of qs) got[q.type] = (got[q.type] || 0) + 1;
+    for (const [t, n] of Object.entries(spec.blueprint)) {
+      if ((got[t] || 0) !== Number(n)) return `blueprint expects exactly ${n}× ${t}, got ${got[t] || 0}`;
+    }
+    for (const t of Object.keys(got)) {
+      if (!(t in spec.blueprint)) return `blueprint mode: unexpected type "${t}"`;
+    }
+  }
+  // Total-marks target: sum must match exactly (material mode may legitimately fall short — handled separately).
+  if (spec.totalMarks && !materialLimited) {
+    const sum = qs.reduce((a, q) => a + (Number(q.marks) || 0), 0);
+    if (sum !== Number(spec.totalMarks)) return `total marks ${sum} != requested total ${spec.totalMarks} — adjust per-question marks so they sum exactly`;
+  }
+  if (spec.totalMarks && materialLimited && data.insufficient_material !== true) {
+    const sum = qs.reduce((a, q) => a + (Number(q.marks) || 0), 0);
+    if (sum !== Number(spec.totalMarks) && qs.length === spec.count) return `total marks ${sum} != requested total ${spec.totalMarks} — if the material cannot support the full total, set insufficient_material=true instead`;
+  }
 
   for (let i = 0; i < qs.length; i++) {
     const q = qs[i], at = `question ${i + 1}`;

@@ -446,6 +446,10 @@ function NewTest({ status, go, onStartTest, practiceSpec }) {
   const [count, setCount] = useState(10);
   const [types, setTypes] = useState(['MCQ', 'Assertion-Reason', 'Very Short', 'Short']);
   const [timeLimitMin, setTimeLimitMin] = useState(60);
+  // Total-marks targeting: pick a preset total, or blueprint exact counts per type.
+  const [totalMarks, setTotalMarks] = useState(30);
+  const [blueprintMode, setBlueprintMode] = useState(false);
+  const [typeCounts, setTypeCounts] = useState({ MCQ: 10, 'Assertion-Reason': 5, 'Very Short': 5, Short: 5, Long: 2, 'Case-Based': 1, Numerical: 3, Code: 2 });
   const [revisionMode, setRevisionMode] = useState(false);
   const [materials, setMaterials] = useState([]);
   const [selectedMaterials, setSelectedMaterials] = useState([]);
@@ -496,6 +500,36 @@ function NewTest({ status, go, onStartTest, practiceSpec }) {
     setTypes(['MCQ', 'Assertion-Reason', 'Very Short', 'Short'].filter((t) => SUBJECT_TYPES[s].includes(t)));
     setResult(null); setInsufficient(null);
   }
+
+  // Suggested board blueprint for a total (MCQ/AR/VS=1, Short=2, Numerical=3, Case=4, Code=4, Long=5)
+  const MARKS_PER_TYPE = { MCQ: 1, 'Assertion-Reason': 1, 'Very Short': 1, Short: 2, Long: 5, 'Case-Based': 4, Numerical: 3, Code: 4 };
+  function suggestedBlueprint(total) {
+    const allowed = SUBJECT_TYPES[subject];
+    const one = ['MCQ', 'Assertion-Reason', 'Very Short'].filter((t) => allowed.includes(t));
+    const out = { MCQ: 0, 'Assertion-Reason': 0, 'Very Short': 0, Short: 0, Long: 0, 'Case-Based': 0, Numerical: 0, Code: 0 };
+    let left = total;
+    const take = (t, n) => { const c = Math.min(n, Math.floor(left / MARKS_PER_TYPE[t])); out[t] = c; left -= c * MARKS_PER_TYPE[t]; };
+    if (allowed.includes('MCQ')) take('MCQ', Math.round(total * 0.4));
+    if (allowed.includes('Assertion-Reason')) take('Assertion-Reason', Math.round(total * 0.15));
+    if (allowed.includes('Very Short')) take('Very Short', Math.round(total * 0.1));
+    if (allowed.includes('Short')) take('Short', Math.round(total * 0.25 / 2));
+    if (allowed.includes('Numerical')) take('Numerical', Math.round(total * 0.15 / 3));
+    if (allowed.includes('Code')) take('Code', Math.round(total * 0.15 / 4));
+    if (allowed.includes('Case-Based')) take('Case-Based', total >= 20 ? 1 : 0);
+    if (allowed.includes('Long') && total >= 30) take('Long', 1);
+    // spend any remainder on 1-mark types the subject allows
+    for (const t of one) { if (left <= 0) break; out[t] += left; left = 0; }
+    if (left > 0 && allowed.includes('Short')) { out.Short += Math.floor(left / 2); left -= Math.floor(left / 2) * 2; }
+    if (left > 0 && allowed.includes('MCQ')) { out.MCQ += left; left = 0; }
+    return out;
+  }
+  const activeBlueprint = blueprintMode ? typeCounts : suggestedBlueprint(totalMarks);
+  const blueprintTotal = Object.entries(activeBlueprint).reduce((a, [t, n]) => a + (Number(n) || 0) * (MARKS_PER_TYPE[t] || 1), 0);
+  const blueprintCount = Object.values(activeBlueprint).reduce((a, n) => a + (Number(n) || 0), 0);
+  const blueprintTypes = Object.entries(activeBlueprint).filter(([, n]) => Number(n) > 0).map(([t]) => t);
+  function setTypeCount(t, n) {
+    setTypeCounts((prev) => ({ ...prev, [t]: Math.max(0, Math.min(40, Number(n) || 0)) }));
+  }
   function toggle(list, setList, v) { setList(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]); }
 
   async function onUpload(files) {
@@ -513,11 +547,13 @@ function NewTest({ status, go, onStartTest, practiceSpec }) {
     try {
       const body = {
         subject, board, chapters, difficulty,
-        count: override.count ?? count, types,
+        count: override.count ?? (blueprintMode ? blueprintCount : count), types: override.types ?? (blueprintMode ? blueprintTypes : types),
         timeLimitMin, revisionMode,
         materialIds: selectedMaterials,
         allowOutside: !!override.allowOutside,
         focusTopics,
+        totalMarks: override.totalMarks ?? (blueprintMode ? blueprintTotal : totalMarks),
+        blueprint: blueprintMode ? Object.fromEntries(Object.entries(typeCounts).filter(([, n]) => Number(n) > 0)) : undefined,
       };
       jobIdRef.current = null;
       const r = await api.generateTest(body, ctl.signal, (id) => { jobIdRef.current = id; });
@@ -561,7 +597,41 @@ function NewTest({ status, go, onStartTest, practiceSpec }) {
           </div>
           <div>
             <label className="label" htmlFor="nt-count">Number of questions: {count}</label>
-            <input id="nt-count" type="range" min="1" max="30" value={count} onChange={(e) => setCount(Number(e.target.value))} className="w-full accent-indigo-600" />
+            <input id="nt-count" type="range" min="1" max="50" value={count} onChange={(e) => setCount(Number(e.target.value))} className="w-full accent-fuchsia-500" />
+          </div>
+          <div className="sm:col-span-2">
+            <span className="label">🎯 Total marks for this test: {blueprintMode ? blueprintTotal : totalMarks} marks</span>
+            <div className="flex flex-wrap gap-1.5 items-center">
+              {[10, 20, 30, 50, 70, 80, 100].map((m) => (
+                <button key={m} onClick={() => { setTotalMarks(m); setBlueprintMode(false); }}
+                  className={`badge !py-2 !px-3.5 text-sm ${!blueprintMode && totalMarks === m ? 'bg-fuchsia-600 text-white shadow-lg shadow-fuchsia-500/40' : 'bg-white/10 text-slate-200 ring-1 ring-white/15 hover:bg-white/20'}`}
+                  aria-pressed={!blueprintMode && totalMarks === m}>{m}</button>
+              ))}
+              <input type="number" min="1" max="200" aria-label="Custom total marks"
+                className="input !w-24 !py-1.5 text-center font-bold"
+                value={[10, 20, 30, 50, 70, 80, 100].includes(totalMarks) && !blueprintMode ? '' : (blueprintMode ? blueprintTotal : totalMarks)}
+                placeholder="Custom"
+                onChange={(e) => { const v = Number(e.target.value); if (v > 0) { setTotalMarks(v); setBlueprintMode(false); } }} />
+              <button onClick={() => { setBlueprintMode((v) => !v); if (!blueprintMode) setTypeCounts(suggestedBlueprint(totalMarks)); }}
+                className={`badge !py-2 !px-3.5 text-sm ${blueprintMode ? 'bg-cyan-500 text-white shadow-lg shadow-cyan-500/40' : 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-300/40 hover:bg-indigo-500/40'}`}
+                aria-pressed={blueprintMode}>🧩 Blueprint per type</button>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">
+              {blueprintMode
+                ? `Exact split below — the paper must total ${blueprintTotal} marks across ${blueprintCount} questions.`
+                : `The agent will set questions averaging ~${count ? Math.max(1, Math.round(totalMarks / count)) : 1} mark(s) each to hit ${totalMarks} total. Board guide: MCQ/AR/VS = 1 · Short = 2 · Numerical = 3 · Case/Code = 4 · Long = 5.`}
+            </p>
+            {blueprintMode && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-2">
+                {SUBJECT_TYPES[subject].map((t) => (
+                  <label key={t} className="rounded-xl bg-white/5 ring-1 ring-white/10 px-2.5 py-2">
+                    <span className="block text-[11px] font-bold text-slate-300 truncate">{t} <span className="text-slate-500 font-medium">×{MARKS_PER_TYPE[t]}m</span></span>
+                    <input type="number" min="0" max="40" aria-label={`${t} count`} className="input !py-1 mt-1 text-center font-bold"
+                      value={typeCounts[t] ?? 0} onChange={(e) => setTypeCount(t, e.target.value)} />
+                  </label>
+                ))}
+              </div>
+            )}
           </div>
           <div>
             <label className="label" htmlFor="nt-time">Time limit (minutes)</label>
@@ -625,9 +695,11 @@ function NewTest({ status, go, onStartTest, practiceSpec }) {
         </div>
 
         {!generating ? (
-          <button className="btn-primary w-full sm:w-auto text-base !py-3" disabled={!types.length}
+          <button className="btn-primary w-full sm:w-auto text-base !py-3" disabled={blueprintMode ? blueprintCount === 0 : !types.length}
             onClick={() => generate()}>
-            {selectedMaterials.length ? '🔥 Cook it from my notes' : `🔥 Cook a ${board} test`}
+            {selectedMaterials.length
+              ? `🔥 Cook ${blueprintMode ? blueprintTotal : totalMarks}-mark test from my notes`
+              : `🔥 Cook a ${blueprintMode ? blueprintTotal : totalMarks}-mark ${board} test`}
           </button>
         ) : (
           <div className="flex items-center gap-3 flex-wrap">

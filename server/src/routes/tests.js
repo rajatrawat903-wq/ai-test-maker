@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db, getSetting } from '../db.js';
 import { getProvider } from '../agent/index.js';
-import { SUBJECTS, QUESTION_TYPES, DIFFICULTIES } from '../agent/prompts.js';
+import { SUBJECTS, QUESTION_TYPES, DIFFICULTIES, MARKS_GUIDE } from '../agent/prompts.js';
 import {
   verifySourceUrls, verifyCodeAnswers, verifySourcesFound, dedupeQuestions, sanitizeQuestions, saveTest, imageFileParts, previousStems,
 } from '../generation.js';
@@ -52,7 +52,19 @@ async function runGenerate(b, { isCancelled } = {}) {
     timeLimitMin: Number(b.timeLimitMin || 60),
     revisionMode: !!b.revisionMode,
     focusTopics: Array.isArray(b.focusTopics) ? b.focusTopics.map(String).map((s) => s.trim()).filter(Boolean).slice(0, 20) : [],
+    totalMarks: b.totalMarks ? Number(b.totalMarks) : null,
+    blueprint: (b.blueprint && typeof b.blueprint === 'object' && !Array.isArray(b.blueprint))
+      ? Object.fromEntries(Object.entries(b.blueprint)
+          .filter(([t, n]) => QUESTION_TYPES.includes(t) && Number(n) > 0)
+          .map(([t, n]) => [t, Math.min(40, Number(n))]))
+      : null,
   };
+  // Blueprint defines count/types: derive them from the blueprint itself.
+  if (spec.blueprint && Object.keys(spec.blueprint).length) {
+    spec.types = Object.keys(spec.blueprint);
+    spec.count = Object.values(spec.blueprint).reduce((a, n) => a + Number(n), 0);
+    spec.totalMarks = Object.entries(spec.blueprint).reduce((a, [t, n]) => a + Number(n) * (MARKS_GUIDE[t] || 1), 0);
+  }
   const allowOutside = !!b.allowOutside;
   const bad = (error) => ({ code: 400, payload: { error } });
   if (!SUBJECTS.includes(subject)) return bad(`subject must be one of ${SUBJECTS.join(', ')}`);
@@ -62,6 +74,7 @@ async function runGenerate(b, { isCancelled } = {}) {
   if (!spec.types.length || spec.types.some((t) => !QUESTION_TYPES.includes(t)))
     return bad(`types must be a non-empty subset of ${QUESTION_TYPES.join(', ')}`);
   if (!spec.timeLimitMin || spec.timeLimitMin < 1 || spec.timeLimitMin > 600) return bad('timeLimitMin must be 1–600');
+  if (spec.totalMarks != null && (!spec.totalMarks || spec.totalMarks < 1 || spec.totalMarks > 200)) return bad('totalMarks must be 1–200');
 
   const materialIds = Array.isArray(b.materialIds) ? b.materialIds.map(Number).filter(Boolean) : [];
   const materialRows = materialIds.length
@@ -88,6 +101,12 @@ async function runGenerate(b, { isCancelled } = {}) {
   let questions = sanitizeQuestions(data.questions || [], spec, data);
   ({ kept: questions } = dedupeQuestions(questions, ctx.previousStems, spec.revisionMode, warnings));
   const insufficient = !!data.insufficient_material || (materialRows.length > 0 && !allowOutside && questions.length < spec.count);
+
+  // Total-marks honesty after de-duplication (non-material mode): flag any drift instead of silently saving a wrong-total paper.
+  if (spec.totalMarks && !insufficient) {
+    const actual = questions.reduce((a, q) => a + q.marks, 0);
+    if (actual !== spec.totalMarks) warnings.push(`Total marks came to ${actual} instead of the requested ${spec.totalMarks} (after removing repeats). The saved test shows its true total — regenerate or adjust the blueprint to hit it exactly.`);
+  }
 
   await verifySourceUrls(questions, warnings);
   await verifyCodeAnswers(questions, warnings);
