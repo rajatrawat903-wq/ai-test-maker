@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { db, getSetting, setSetting, tableCounts, ensureSchema } from './db.js';
-import { agentStatus, agentPing, agentProviderName } from './agent.js';
+import { agentStatus, agentPing, agentProviderName, resolveAgent } from './agent.js';
+import { byokEnabled, PROVIDERS, saveClientKey, getClientKey, deleteClientKey, publicKeyMeta } from './byok.js';
 import {
   SUBJECTS, BOARDS, OBJECTIVE_TYPES,
   runGenerate, transcribeAnswerPhotos, gradeAnswerWithPhotos, analyseNarrative, checkObjective,
@@ -17,11 +18,17 @@ async function parseJsonBody(c) {
   try { return (await c.req.json()) || {}; } catch { return {}; }
 }
 
+/** Visitor identity for BYOK: X-Client-Id header (browser-generated, stored in localStorage). */
+function clientIdOf(c) {
+  const h = c.req.header('x-client-id') || '';
+  return /^[A-Za-z0-9_\-]{8,128}$/.test(h) ? h : null;
+}
+
 /** Run generation inline but report progress-friendly errors; serverless-safe. */
 async function generateHandler(c) {
   try {
     const body = await parseJsonBody(c);
-    const { code, payload } = await runGenerate(body);
+    const { code, payload } = await runGenerate(body, clientIdOf(c));
     return c.json(payload, code);
   } catch (e) {
     return err(c, 502, e.message);
@@ -50,8 +57,56 @@ app.get('/api/status', async (c) => {
 app.post('/api/agent/ping', async (c) => {
   try {
     const t0 = Date.now();
-    const r = await agentPing();
+    const r = await agentPing(clientIdOf(c));
     return c.json({ ok: true, ms: Date.now() - t0, ...r });
+  } catch (e) { return err(c, 502, e.message); }
+});
+
+// ---------- BYOK: visitor's own model key (encrypted, per-browser) ----------
+app.get('/api/agent/mykey', async (c) => {
+  const clientId = clientIdOf(c);
+  const row = clientId ? await getClientKey(clientId).catch(() => null) : null;
+  return c.json({
+    enabled: byokEnabled(),
+    providers: Object.fromEntries(Object.entries(PROVIDERS).map(([k, v]) => [k, { label: v.label, models: v.models, keyHint: v.keyHint, signup: v.signup, baseUrl: v.baseUrl }])),
+    mine: publicKeyMeta(row),
+  });
+});
+
+app.put('/api/agent/mykey', async (c) => {
+  try {
+    const clientId = clientIdOf(c);
+    if (!clientId) return err(c, 400, 'Missing client id. Reload the page and try again.');
+    if (!byokEnabled()) return err(c, 503, 'BYOK is disabled on this deployment (owner must set BYOK_ENCRYPTION_KEY).');
+    const b = await parseJsonBody(c);
+    const meta = await saveClientKey(clientId, {
+      provider: String(b.provider || 'openrouter'),
+      model: b.model ? String(b.model) : null,
+      baseUrl: b.baseUrl ? String(b.baseUrl) : null,
+      apiKey: String(b.apiKey || ''),
+    });
+    return c.json({ ok: true, mine: meta });
+  } catch (e) { return err(c, 400, e.message); }
+});
+
+app.delete('/api/agent/mykey', async (c) => {
+  const deleted = await deleteClientKey(clientIdOf(c)).catch(() => false);
+  return c.json({ ok: true, deleted });
+});
+
+app.post('/api/agent/mykey/test', async (c) => {
+  try {
+    const clientId = clientIdOf(c);
+    if (!clientId) return err(c, 400, 'Missing client id.');
+    const row = await getClientKey(clientId);
+    if (!row?.apiKey) return err(c, 400, 'Save your key first, then test it.');
+    const { askAgentJson } = await import('./agent.js');
+    const t0 = Date.now();
+    const data = await askAgentJson(
+      'Reply with ONLY this JSON object and nothing else: {"ok":true,"message":"pong"}',
+      (d) => (d && d.ok === true ? null : 'expected {"ok":true}'),
+      { label: 'key test', clientId });
+    return c.json({ ok: true, ms: Date.now() - t0, message: data.message || 'pong', provider: row.provider, model: row.model });
   } catch (e) { return err(c, 502, e.message); }
 });
 
@@ -490,7 +545,7 @@ app.post('/api/attempts/:id/questions/:qid/transcribe', async (c) => {
     const imgs = await imagesOf(answer.id);
     if (!imgs.length) return err(c, 400, 'Upload at least one photo first.');
     const files = await filesForAgent(answer.id);
-    const data = await transcribeAnswerPhotos({ subject: ctx.question.subject, files });
+    const data = await transcribeAnswerPhotos({ subject: ctx.question.subject, files, clientId: clientIdOf(c) });
     if (data.unreadable) {
       await db.prepare('UPDATE answer_images SET unreadable=1, transcription=?, transcription_confidence=? WHERE answer_id=?')
         .run(data.transcription || null, data.confidence, answer.id);
@@ -535,7 +590,7 @@ app.post('/api/attempts/:id/questions/:qid/grade', async (c) => {
       answer: q.answer, markingScheme: q.marking_scheme_json ? JSON.parse(q.marking_scheme_json) : [],
     };
     const files = await filesForAgent(answer.id).catch(() => []);
-    const data = await gradeAnswerWithPhotos({ question: questionForAgent, transcription, files });
+    const data = await gradeAnswerWithPhotos({ question: questionForAgent, transcription, files, clientId: clientIdOf(c) });
     const confidence = Number(data.confidence);
     const needsReview = confidence < 0.6 ? 1 : 0;
     const existing = await db.prepare('SELECT * FROM evaluations WHERE answer_id=?').get(answer.id);
@@ -720,7 +775,7 @@ app.post('/api/analyser/narrative', async (c) => {
       summary: stats.summary, lostBySubject: stats.lostBy.subject, lostByType: stats.lostBy.type,
       mistakes: stats.mistakes, weakTopics: stats.weakTopics.slice(0, 8), progress: stats.progress.slice(-10),
     };
-    const analysis = await analyseNarrative(slim);
+    const analysis = await analyseNarrative(slim, clientIdOf(c));
     return c.json({ analysis, generatedBy: agentProviderName() });
   } catch (e) { return err(c, 502, e.message); }
 });

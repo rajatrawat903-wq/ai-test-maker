@@ -230,6 +230,90 @@ function Home({ status, reload, go }) {
   );
 }
 
+function MyKeyCard() {
+  const [meta, setMeta] = useState(null);
+  const [providers, setProviders] = useState({});
+  const [enabled, setEnabled] = useState(null);
+  const [provider, setProvider] = useState('openrouter');
+  const [model, setModel] = useState('meta/muse-ember-1.1:free');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api.myKey();
+      setEnabled(r.enabled); setProviders(r.providers || {}); setMeta(r.mine || null);
+      if (r.mine) { setProvider(r.mine.provider || 'openrouter'); setModel(r.mine.model || ''); setBaseUrl(r.mine.baseUrl || ''); }
+    } catch { setEnabled(false); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const p = providers[provider] || { models: [], label: provider };
+  function pickProvider(k) {
+    setProvider(k);
+    const info = providers[k];
+    setModel(info?.models?.[0] || '');
+    setBaseUrl(info?.baseUrl || '');
+  }
+
+  async function act(fn, okMsg) {
+    setBusy(true); setMsg('');
+    try { await fn(); setMsg(okMsg); await load(); }
+    catch (e) { setMsg(`✗ ${e.message}`); }
+    setBusy(false);
+  }
+
+  return (
+    <div className="card space-y-3">
+      <h3 className="font-extrabold">🔑 Your AI key — use ANY model</h3>
+      <p className="text-xs text-slate-500">
+        Paste your own key (OpenRouter, OpenAI, Anthropic, Google, OpenCode Zen, GitHub…).
+        It's encrypted server-side, tied to this browser only, never shown back, and used only for your requests.
+        {meta ? <> Currently active: <strong className="text-emerald-600">{meta.provider} · {meta.model || 'default model'}{meta.vision ? ' · 👁 vision' : ''}</strong></> : ' No key saved yet — the app uses the server/default provider.'}
+      </p>
+      {enabled === false && (
+        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+          ⚠ This deployment hasn't enabled BYOK yet (owner: set `BYOK_ENCRYPTION_KEY` in Vercel env). You can still use the built-in provider.
+        </p>
+      )}
+      <div>
+        <label className="label" htmlFor="byok-provider">Provider</label>
+        <select id="byok-provider" className="input" value={provider} onChange={(e) => pickProvider(e.target.value)}>
+          {Object.entries(providers).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          {!Object.keys(providers).length && <option value="openrouter">OpenRouter</option>}
+        </select>
+      </div>
+      <div>
+        <label className="label" htmlFor="byok-model">Model</label>
+        <input id="byok-model" className="input" list="byok-models" value={model} onChange={(e) => setModel(e.target.value)} placeholder="e.g. meta/muse-ember-1.1:free" />
+        <datalist id="byok-models">
+          {(p.models || []).map((m) => <option key={m} value={m}>{m}</option>)}
+        </datalist>
+        <p className="text-[11px] text-slate-400 mt-1">Free pick: OpenRouter → `meta/muse-ember-1.1:free` (Muse Ember 1.1, vision). Type any model id here.</p>
+      </div>
+      {provider === 'custom' && (
+        <div>
+          <label className="label" htmlFor="byok-base">Base URL (OpenAI-compatible)</label>
+          <input id="byok-base" className="input font-mono text-xs" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://your-endpoint/v1" />
+        </div>
+      )}
+      <div>
+        <label className="label" htmlFor="byok-key">API key</label>
+        <input id="byok-key" type="password" autoComplete="off" className="input font-mono text-xs" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={p.keyHint || 'sk-…'} />
+        {p.signup && <p className="text-[11px] mt-1">Get a key: <a className="text-indigo-500 underline" href={p.signup} target="_blank" rel="noreferrer">{p.signup}</a></p>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn-primary !py-2" disabled={busy || !apiKey.trim()} onClick={() => act(async () => { await api.saveMyKey({ provider, model: model || undefined, baseUrl: baseUrl || undefined, apiKey }); setApiKey(''); }, '✓ Key saved (encrypted). It will be used for all your AI calls now.')}>{busy ? 'Saving…' : 'Save my key 🔒'}</button>
+        <button className="btn-ghost !py-2" disabled={busy || !meta} onClick={() => act(async () => { const r = await api.testMyKey(); setMsg(`✓ Your key works! "${r.message}" via ${r.provider}/${r.model || ''} in ${(r.ms / 1000).toFixed(1)}s`); }, '')}>{busy ? 'Testing…' : 'Test my key'}</button>
+        {meta && <button className="btn-ghost !py-2 !text-rose-600" disabled={busy} onClick={() => act(async () => { await api.deleteMyKey(); setMsg('Key deleted. Back to the default provider.'); }, '')}>Delete my key</button>}
+      </div>
+      {msg && <p className="text-sm bg-slate-50 border border-slate-200 rounded-xl p-2.5">{msg}</p>}
+    </div>
+  );
+}
+
 function Settings({ status, reload }) {
   const [board, setBoard] = useState('CBSE');
   const [agentProvider, setAgentProvider] = useState('opencode');
@@ -295,6 +379,8 @@ function Settings({ status, reload }) {
         </div>
         {msg && <p className="text-sm bg-slate-50 border border-slate-200 rounded-xl p-3">{msg}</p>}
       </div>
+      <MyKeyCard />
+
       <div className="card text-sm text-slate-600">
         <h3 className="font-semibold text-slate-900 mb-1">How connection works</h3>
         <p>Browser → this backend → OpenCode. The server password (env / desktop service file) never reaches the browser. On your machine the desktop service was auto-discovered at <span className="font-mono text-xs">{a.baseUrl || '…'}</span>; a standalone <span className="font-mono text-xs">opencode serve --port 4096</span> also works via <span className="font-mono text-xs">OPENCODE_BASE_URL</span> in <span className="font-mono text-xs">.env</span>.</p>

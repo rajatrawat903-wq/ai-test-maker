@@ -119,7 +119,7 @@ function sanitizeQuestions(raw, spec, data) {
  * model cites verifiable official URLs. Material mode works fully (text in
  * prompt + image files when the model supports vision).
  */
-export async function runGenerate(b) {
+export async function runGenerate(b, clientId = null) {
   const board = b.board || 'CBSE';
   const spec = {
     subject: b.subject, board,
@@ -169,7 +169,7 @@ export async function runGenerate(b) {
   // this constraint to honour the honesty rules in serverless mode.)
   const prompt = buildGenerationPrompt(spec, ctx) +
     `\n\nONLINE-MODE ADDENDUM: You have NO web search in this environment. Do NOT invent URLs, years, set codes or sources_found entries. For no-material tests, set sources_found to [] and label every question "AI predicted" (source_detail null), topic_frequency null. For material tests, label "From your material" exactly as before.`;
-  const data = await askAgentJson(prompt, (d) => validateGenerated(d, spec, ctx), { files: imageFiles, label: 'generateTest' });
+  const data = await askAgentJson(prompt, (d) => validateGenerated(d, spec, ctx), { files: imageFiles, label: 'generateTest', clientId });
 
   let questions = sanitizeQuestions(data.questions || [], spec, data);
   // de-duplicate against earlier tests + within this test
@@ -245,18 +245,18 @@ export async function runGenerate(b) {
   };
 }
 
-export async function transcribeAnswerPhotos({ subject, files }) {
-  const data = await askAgentJson(buildTranscribePrompt({ subject }), validateTranscription, { files, label: 'transcribeAnswer' });
+export async function transcribeAnswerPhotos({ subject, files, clientId = null }) {
+  const data = await askAgentJson(buildTranscribePrompt({ subject }), validateTranscription, { files, label: 'transcribeAnswer', clientId });
   if (!data.unreadable && !String(data.transcription || '').trim()) data.unreadable = true;
   if (data.unreadable && !data.reason) data.reason = 'Photo could not be read confidently.';
   return data;
 }
 
-export async function gradeAnswerWithPhotos({ question, transcription, files }) {
-  return askAgentJson(buildGradePrompt(question, transcription), (d) => validateEvaluation(d, question), { files, label: 'gradeAnswer' });
+export async function gradeAnswerWithPhotos({ question, transcription, files, clientId = null }) {
+  return askAgentJson(buildGradePrompt(question, transcription), (d) => validateEvaluation(d, question), { files, label: 'gradeAnswer', clientId });
 }
 
-export async function analyseNarrative(stats) {
+export async function analyseNarrative(stats, clientId = null) {
   return askAgentJson(
     `You are given summary statistics computed by code from a Class 12 student's tests. Write a short, honest analysis based ONLY on these numbers — do not invent scores, topics or dates that are not in the data. If data is thin (few tests/questions), say improvement patterns are not yet reliable.\n\nSTATS\n${JSON.stringify(stats).slice(0, 8000)}\n\nReply with ONLY one JSON object: { "summary": "2-3 sentences", "strengths": ["..."], "risks": ["specific weak topics/types from the data"], "next_steps": ["concrete practice steps"] }`,
     (d) => {

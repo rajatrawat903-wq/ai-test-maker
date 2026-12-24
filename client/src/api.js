@@ -9,10 +9,26 @@ function friendlyError(text, status) {
   return plain.slice(0, 220) || `Request failed (${status})`;
 }
 
+/** Stable per-browser id for BYOK (your encrypted key lives under this id only). */
+export function clientId() {
+  try {
+    let id = localStorage.getItem('tm_client_id');
+    if (!id || !/^[A-Za-z0-9_\-]{8,128}$/.test(id)) {
+      id = 'c_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem('tm_client_id', id);
+    }
+    return id;
+  } catch { return ''; }
+}
+
 async function req(path, opts = {}) {
   let res;
   try {
-    res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+    res = await fetch(path, {
+      headers: { 'Content-Type': 'application/json', 'X-Client-Id': clientId() },
+      ...opts,
+      headers: { 'Content-Type': 'application/json', 'X-Client-Id': clientId(), ...(opts.headers || {}) },
+    });
   } catch (e) {
     if (e.name === 'AbortError') throw e;
     throw new Error('Cannot reach the server. If you are seeing this online, the API may still be deploying — wait a minute and reload.');
@@ -31,6 +47,11 @@ export const api = {
   settings: () => req('/api/settings'),
   saveSettings: (body) => req('/api/settings', { method: 'PUT', body: JSON.stringify(body) }),
   ping: () => req('/api/agent/ping', { method: 'POST', body: '{}' }),
+  // BYOK: your own model key (encrypted server-side, scoped to this browser)
+  myKey: () => req('/api/agent/mykey'),
+  saveMyKey: (body) => req('/api/agent/mykey', { method: 'PUT', body: JSON.stringify(body) }),
+  deleteMyKey: () => req('/api/agent/mykey', { method: 'DELETE' }),
+  testMyKey: () => req('/api/agent/mykey/test', { method: 'POST', body: '{}' }),
   materials: (subject) => req(`/api/materials${subject ? `?subject=${encodeURIComponent(subject)}` : ''}`),
   deleteMaterial: (id) => req(`/api/materials/${id}`, { method: 'DELETE' }),
   uploadMaterials: async (subject, files) => {

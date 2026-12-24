@@ -1,17 +1,16 @@
 /**
- * Online agent — two interchangeable backends, same strict-JSON contract:
- *  1. OpenCode Zen (PREFERRED when OPENCODE_API_KEY is set):
- *     Muse Ember 1.1 via the OpenAI Responses API.
- *     Endpoint: https://opencode.ai/inference/openai/v1/responses
- *     Key:      https://opencode.ai/console/models (pay-as-you-go; Ember 1.1
- *               is $0.07/1M input — pennies per school test). The FREE
- *               "muse-ember-1.1-free" variant intentionally refuses direct
- *               gateway calls (429 FreeUsageLimitError) — it only works
- *               inside the OpenCode desktop app (local edition).
+ * Online agent — resolution order per request:
+ *  0. BYOK: the visitor's own encrypted key (X-Client-Id) — OpenRouter/OpenAI/
+ *     Anthropic/Google/Zen/GitHub/custom OpenAI-compatible (chat/completions;
+ *     Anthropic uses its Messages API shape via /messages on the same base).
+ *  1. OpenCode Zen (OPENCODE_API_KEY): Muse Ember 1.1 via Responses API
+ *     (https://opencode.ai/inference/openai/v1/responses). The FREE variant
+ *     refuses direct calls (429) — paid Zen key needed ($0.07/1M).
  *  2. GitHub Models fallback (GITHUB_TOKEN, chat/completions).
- * Env: OPENCODE_API_KEY, OPENCODE_MODEL (default muse-ember-1.1),
- *      GITHUB_TOKEN, GITHUB_MODEL (default gpt-4o-mini).
+ * Env: OPENCODE_API_KEY, OPENCODE_MODEL, GITHUB_TOKEN, GITHUB_MODEL,
+ *      BYOK_ENCRYPTION_KEY (enables the key vault).
  */
+import { getClientKey, PROVIDERS } from './byok.js';
 const ZEN_RESPONSES = 'https://opencode.ai/inference/openai/v1/responses';
 const GH_CHAT = 'https://models.github.ai/inference/chat/completions';
 const VISION = new Set(['gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'gpt-4.1-mini', 'muse-ember-1.1', 'muse-ember-1.1-free']);
@@ -25,6 +24,24 @@ export const agentModel = () => useZen()
 export const agentVision = () => VISION.has(agentModel());
 export const agentConfigured = () => !!zenKey() || !!ghToken();
 export const agentProviderName = () => (useZen() ? 'opencode-zen' : 'github');
+
+/** Resolve the effective backend for one request: BYOK client key > env keys. */
+export async function resolveAgent(clientId) {
+  if (clientId) {
+    const row = await getClientKey(clientId).catch(() => null);
+    if (row?.apiKey) {
+      const p = PROVIDERS[row.provider] || {};
+      return {
+        source: 'byok', provider: row.provider, label: p.label || row.provider,
+        model: row.model || p.models?.[0] || '', baseUrl: row.base_url,
+        apiKey: row.apiKey, vision: !!row.vision,
+      };
+    }
+  }
+  if (useZen()) return { source: 'env', provider: 'zen', label: 'OpenCode Zen', model: agentModel(), baseUrl: 'https://opencode.ai/inference/openai/v1', apiKey: zenKey(), vision: agentVision() };
+  if (ghToken()) return { source: 'env', provider: 'github', label: 'GitHub Models', model: agentModel(), baseUrl: 'https://models.github.ai/inference', apiKey: ghToken(), vision: agentVision() };
+  return { source: 'none', provider: 'none', label: 'Not configured', model: agentModel(), baseUrl: '', apiKey: '', vision: false };
+}
 
 async function postJson(url, token, body, timeoutMs) {
   const ctl = new AbortController();
@@ -53,12 +70,64 @@ function friendlyHttpError(label, status, json, text) {
   return new Error(`${label} error (${status}): ${msg}`);
 }
 
+/** BYOK / generic OpenAI-compatible chat (works for OpenRouter, OpenAI, Google-openai, GitHub, Zen chat, custom). */
+async function compatibleChat(agent, contentParts, timeoutMs = 110000) {
+  const base = String(agent.baseUrl || '').replace(/\/$/, '');
+  const url = /\/chat\/completions$/.test(base) ? base : `${base}/chat/completions`;
+  const { res, text, json } = await postJson(url, agent.apiKey, {
+    model: agent.model,
+    messages: [{ role: 'user', content: contentParts }],
+    temperature: 0.2,
+  }, timeoutMs);
+  if (!res.ok) throw friendlyHttpError(agent.label || 'Provider', res.status, json, text);
+  const out = json?.choices?.[0]?.message?.content || '';
+  if (!out) throw new Error(`${agent.label || 'Provider'} returned an empty response.`);
+  if (typeof out !== 'string') return JSON.stringify(out);
+  return out;
+}
+
+/** Anthropic Messages API (different request/response shape). */
+async function anthropicChat(agent, contentParts, timeoutMs = 110000) {
+  const base = String(agent.baseUrl || 'https://api.anthropic.com/v1').replace(/\/$/, '');
+  const url = /\/messages$/.test(base) ? base : `${base}/messages`;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  let res, text, json = null;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': agent.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: agent.model || 'claude-sonnet-4-5',
+        max_tokens: 8192,
+        messages: [{
+          role: 'user',
+          content: contentParts.map((p) => p.type === 'text'
+            ? { type: 'text', text: p.text }
+            : { type: 'image', source: { type: 'base64', media_type: (String(p.image_url.url).match(/^data:([^;]+);/) || [])[1] || 'image/jpeg', data: String(p.image_url.url).split(',')[1] || '' } }),
+        }],
+      }),
+      signal: ctl.signal,
+    });
+    text = await res.text();
+    try { json = JSON.parse(text); } catch { /* non-JSON */ }
+  } finally { clearTimeout(timer); }
+  if (!res.ok) throw friendlyHttpError('Anthropic', res.status, json, text);
+  const out = (json?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+  if (!out) throw new Error('Anthropic returned an empty response.');
+  return out;
+}
+
 /** Zen via Responses API. Maps our text+image content to input_text/input_image. */
-async function zenChat(contentParts, timeoutMs = 110000) {
+async function zenChat(contentParts, timeoutMs = 110000, apiKey = zenKey(), model = agentModel()) {
   const input = contentParts.map((p) => p.type === 'text'
     ? { type: 'input_text', text: p.text }
     : { type: 'input_image', image_url: p.image_url.url });
-  const { res, text, json } = await postJson(ZEN_RESPONSES, zenKey(), { model: agentModel(), input }, timeoutMs);
+  const { res, text, json } = await postJson(ZEN_RESPONSES, apiKey, { model, input }, timeoutMs);
   if (!res.ok) throw friendlyHttpError('OpenCode Zen', res.status, json, text);
   // Responses API shapes: output_text shortcut, or output[].content[].text
   if (typeof json?.output_text === 'string' && json.output_text.trim()) return json.output_text;
@@ -85,9 +154,15 @@ async function ghChat(contentParts, timeoutMs = 110000) {
   return out;
 }
 
-async function chat(contentParts, timeoutMs) {
+async function chat(contentParts, timeoutMs, agent) {
+  const a = agent || (await resolveAgent(null));
+  if (a.source === 'none') throw new Error('No AI key configured. Add your own key in Settings → "Your AI key" (BYOK), or set OPENCODE_API_KEY / GITHUB_TOKEN in Vercel env.');
+  if (a.source === 'byok') {
+    if (a.provider === 'anthropic') return anthropicChat(a, contentParts, timeoutMs);
+    if (a.provider === 'zen') return zenChat(contentParts, timeoutMs, a.apiKey, a.model);
+    return compatibleChat(a, contentParts, timeoutMs);
+  }
   if (useZen()) return zenChat(contentParts, timeoutMs);
-  if (!ghToken()) throw new Error('No AI key configured. Set OPENCODE_API_KEY (Zen, for Muse Ember) or GITHUB_TOKEN in Vercel → Settings → Environment Variables.');
   return ghChat(contentParts, timeoutMs);
 }
 
@@ -101,10 +176,11 @@ export function extractJson(text) {
 }
 
 /** Ask for strict JSON, validate, retry once — same contract as the local app. */
-export async function askAgentJson(prompt, validate, { files = [], label = 'agent call' } = {}) {
+export async function askAgentJson(prompt, validate, { files = [], label = 'agent call', clientId = null } = {}) {
+  const agent = await resolveAgent(clientId);
   const content = [{ type: 'text', text: prompt }];
   for (const f of files) {
-    if (!agentVision()) throw new Error(`Model ${agentModel()} cannot read images. Use a vision model (Muse Ember 1.1 / gpt-4o-mini) for photo grading.`);
+    if (!agent.vision) throw new Error(`Model ${agent.model || '(none)'} cannot read images. Pick a vision model (Muse Ember 1.1 / GPT-4o-mini) for photo grading, or add your key in Settings.`);
     content.push({ type: 'image_url', image_url: { url: `data:${f.mime};base64,${f.dataBase64}` } });
   }
   let lastErr = null;
@@ -112,7 +188,7 @@ export async function askAgentJson(prompt, validate, { files = [], label = 'agen
     const attemptContent = attempt === 1
       ? content
       : [...content, { type: 'text', text: `\nIMPORTANT: Your previous reply was not valid JSON (${lastErr}). Reply with ONLY a valid JSON object, no markdown, no extra text.` }];
-    const text = await chat(attemptContent);
+    const text = await chat(attemptContent, undefined, agent);
     try {
       const data = extractJson(text);
       const verdict = validate(data);
@@ -155,10 +231,10 @@ export async function agentStatus() {
   return base;
 }
 
-export async function agentPing() {
+export async function agentPing(clientId = null) {
   const data = await askAgentJson(
     'Reply with ONLY this JSON object and nothing else: {"ok":true,"message":"pong"}',
     (d) => (d && d.ok === true ? null : 'expected {"ok":true}'),
-    { label: 'ping' });
+    { label: 'ping', clientId });
   return { ok: true, message: data.message || 'pong' };
 }
