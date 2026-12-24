@@ -15,7 +15,7 @@ async function req(path, opts = {}) {
     res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
   } catch (e) {
     if (e.name === 'AbortError') throw e;
-    throw new Error('Cannot reach the server. Is the app running? Start it with `npm run dev` in F:\\ai-test-maker and reload.');
+    throw new Error('Cannot reach the server. If you are seeing this online, the API may still be deploying — wait a minute and reload.');
   }
   const text = await res.text();
   let data = null;
@@ -39,7 +39,7 @@ export const api = {
     for (const f of files) fd.append('files', f);
     let res;
     try { res = await fetch('/api/materials', { method: 'POST', body: fd }); }
-    catch { throw new Error('Cannot reach the server. Is the app running? Start it with `npm run dev` in F:\\ai-test-maker and reload.'); }
+    catch { throw new Error('Cannot reach the server. Please retry in a moment.'); }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Upload failed (${res.status})`);
     return data;

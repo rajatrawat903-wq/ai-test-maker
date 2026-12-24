@@ -8,6 +8,7 @@
     "start": "node src/index.js"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "ai-test-maker": "file:..",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
