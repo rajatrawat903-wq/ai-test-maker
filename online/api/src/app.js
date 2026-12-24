@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { db, getSetting, setSetting, tableCounts, ensureSchema } from './db.js';
-import { agentStatus, agentPing } from './agent.js';
+import { agentStatus, agentPing, agentProviderName } from './agent.js';
 import {
   SUBJECTS, BOARDS, OBJECTIVE_TYPES,
   runGenerate, transcribeAnswerPhotos, gradeAnswerWithPhotos, analyseNarrative, checkObjective,
@@ -34,13 +34,13 @@ app.get('/api/health', (c) => c.json({ ok: true, app: 'AI Test Maker (Online)', 
 app.get('/api/status', async (c) => {
   await ensureSchema();
   let agent = null;
-  try { agent = await agentStatus(); } catch (e) { agent = { provider: 'github', reachable: false, error: e.message }; }
+  try { agent = await agentStatus(); } catch (e) { agent = { provider: agentProviderName(), reachable: false, error: e.message }; }
   return c.json({
     db: { ok: true, tables: await tableCounts() },
     subjects: SUBJECTS, boards: BOARDS,
     settings: {
       board: (await getSetting('board', 'CBSE')) || 'CBSE',
-      agentProvider: (await getSetting('agentProvider', 'github')) || 'github',
+      agentProvider: agentProviderName(),
       opencodeModel: '',
     },
     agent,
@@ -721,7 +721,7 @@ app.post('/api/analyser/narrative', async (c) => {
       mistakes: stats.mistakes, weakTopics: stats.weakTopics.slice(0, 8), progress: stats.progress.slice(-10),
     };
     const analysis = await analyseNarrative(slim);
-    return c.json({ analysis, generatedBy: 'github' });
+    return c.json({ analysis, generatedBy: agentProviderName() });
   } catch (e) { return err(c, 502, e.message); }
 });
 
