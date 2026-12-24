@@ -9,3 +9,5 @@ logs/
 tools/*.exe
 .DS_Store
 Thumbs.db
+
+.vercel
